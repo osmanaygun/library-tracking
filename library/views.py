@@ -11,7 +11,7 @@ class AuthorViewSet(viewsets.ModelViewSet):
     serializer_class = AuthorSerializer
 
 class BookViewSet(viewsets.ModelViewSet):
-    queryset = Book.objects.all()
+    queryset = Book.objects.select_related('author')
     serializer_class = BookSerializer
 
     @action(detail=True, methods=['post'])
@@ -24,7 +24,10 @@ class BookViewSet(viewsets.ModelViewSet):
             member = Member.objects.get(id=member_id)
         except Member.DoesNotExist:
             return Response({'error': 'Member does not exist.'}, status=status.HTTP_400_BAD_REQUEST)
-        loan = Loan.objects.create(book=book, member=member)
+        
+        #set due date
+        due_date = timezone.now().date() + timezone.timedelta(days=14)
+        loan = Loan.objects.create(book=book, member=member, due_date=due_date)
         book.available_copies -= 1
         book.save()
         send_loan_notification.delay(loan.id)
@@ -52,3 +55,23 @@ class MemberViewSet(viewsets.ModelViewSet):
 class LoanViewSet(viewsets.ModelViewSet):
     queryset = Loan.objects.all()
     serializer_class = LoanSerializer
+
+    @action(detail=True, methods=['post'])
+    def extend_due_date(self, request, pk=None):
+        #validate object exists
+        loan = self.get_object()
+
+        #validate loan is not overdue (already implemented in model method)
+        if loan.is_overdue:
+            return Response({'error' : 'Loan is overdue, cannot extend due date.'},status=status.HTTP_400_BAD_REQUEST)
+
+        #validate additional days
+        additional_days = request.data.get('additional_days',0)
+        if not isinstance(additional_days, int) or additional_days < 1:
+            return Response({'error' : 'Additional day must be a valid positive number'},status=status.HTTP_400_BAD_REQUEST)
+
+        #extend due date
+        loan.due_date = loan.due_date + timezone.timedelta(days=additional_days)
+        loan.save()
+
+        return Response({'status': 'Due date extended successfully'}, status=status.HTTP_200_OK)
